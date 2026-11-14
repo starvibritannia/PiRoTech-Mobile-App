@@ -3201,7 +3201,8 @@ class _AdminDashboardShellState extends State<AdminDashboardShell> {
             index: _selectedIndex,
             children: _pages,
           ),
-          if (_activeBatch?.status == 'running')
+          if (_activeBatch?.status == 'running' ||
+              _activeBatch?.status == 'paused')
             Positioned(
               bottom: 20,
               left: 20,
@@ -3232,16 +3233,22 @@ class _AdminDashboardShellState extends State<AdminDashboardShell> {
               if (_activeBatch == null)
                 return const Text('Loading...',
                     style: TextStyle(color: Colors.white));
-              final startTs = _activeBatch!.originalStartTs; // Sudah int, tidak perlu ?? 0
+              final isPaused = _activeBatch!.status == 'paused';
+              final startTs = _activeBatch!.startTs;
               final accumulated = _activeBatch!.accumulatedMs;
-              final elapsedMs =
-                  DateTime.now().millisecondsSinceEpoch - startTs + accumulated;
+              final elapsedMs = isPaused
+                  ? accumulated
+                  : DateTime.now().millisecondsSinceEpoch -
+                      startTs +
+                      accumulated;
               final seconds = (elapsedMs / 1000).toInt();
               final minutes = (seconds / 60).toInt();
               final displaySeconds = (seconds % 60).toString().padLeft(2, '0');
               final displayMinutes = minutes.toString().padLeft(2, '0');
               return Text(
-                'Running: $displayMinutes:$displaySeconds',
+                isPaused
+                    ? 'Paused: $displayMinutes:$displaySeconds'
+                    : 'Running: $displayMinutes:$displaySeconds',
                 style: const TextStyle(
                     color: Colors.white, fontWeight: FontWeight.bold),
               );
@@ -3486,15 +3493,15 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
   }
 
   @override
-    Widget build(BuildContext context) {
-      // --- RINGKASAN STATISTIK DARI FIREBASE ---
-      int totalBatches = _completedBatches.length;
-      double totalWaste =
-          _completedBatches.fold(0.0, (sum, b) => sum + b.wasteKg);
-      double totalFuel =
-          _completedBatches.fold(0.0, (sum, b) => sum + (b.fuelLiters ?? 0.0));
-      double avgYield = totalWaste > 0 ? (totalFuel / totalWaste) : 0.0;
-      final emissionsSaved = totalWaste * 2.9;
+  Widget build(BuildContext context) {
+    // --- RINGKASAN STATISTIK DARI FIREBASE ---
+    int totalBatches = _completedBatches.length;
+    double totalWaste =
+        _completedBatches.fold(0.0, (sum, b) => sum + b.wasteKg);
+    double totalFuel =
+        _completedBatches.fold(0.0, (sum, b) => sum + (b.fuelLiters ?? 0.0));
+    double avgYield = totalWaste > 0 ? (totalFuel / totalWaste) : 0.0;
+    final emissionsSaved = totalWaste * 2.9;
 
     // Variabel kalkulator lokal untuk input pengguna
     double currentYield = _plasticData[_selectedIndex]['yield'];
@@ -3502,13 +3509,13 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     double estResidu = _beratSampah * 0.10;
 
     return ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            const Text(
-              'Konfigurasi operasional dan estimasi pengolahan alat PiRoTech.',
-              style: TextStyle(color: Colors.black54, fontSize: 14),
-            ),
-            const SizedBox(height: 24),
+      padding: const EdgeInsets.all(20),
+      children: [
+        const Text(
+          'Konfigurasi operasional dan estimasi pengolahan alat PiRoTech.',
+          style: TextStyle(color: Colors.black54, fontSize: 14),
+        ),
+        const SizedBox(height: 24),
 
         // --- KOTAK INPUT (PUTIH) ---
         Container(
@@ -3831,7 +3838,8 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
           Column(
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 decoration: BoxDecoration(
                   color: Colors.green.shade50,
                   borderRadius: BorderRadius.circular(20),
@@ -3849,9 +3857,11 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    const Text(
-                      'Proses Sedang Berjalan',
-                      style: TextStyle(
+                    Text(
+                      _activeBatch!.status == 'paused'
+                          ? 'Proses Dijeda'
+                          : 'Proses Sedang Berjalan',
+                      style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF2E5930),
@@ -3861,7 +3871,6 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-
               Row(
                 children: [
                   // Tombol Jeda / Lanjutkan
@@ -3869,9 +3878,12 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                     child: ElevatedButton.icon(
                       onPressed: () async {
                         if (_activeBatch!.status == 'running') {
+                          final now = DateTime.now().millisecondsSinceEpoch;
+                          final elapsed = _activeBatch!.accumulatedMs +
+                              (now - _activeBatch!.startTs);
                           await myFirebase.FirebaseService.instance
-                              .pauseFirebaseBatch(_activeBatch!.sessionId,
-                                  _activeBatch!.accumulatedMs);
+                              .pauseFirebaseBatch(
+                                  _activeBatch!.sessionId, elapsed);
                         } else {
                           await myFirebase.FirebaseService.instance
                               .resumeFirebaseBatch(_activeBatch!.sessionId);
@@ -3909,14 +3921,19 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                           content:
                               'Proses akan dihentikan sepenuhnya dan data simulasi akan dicatat. Yakin?',
                           onConfirm: () async {
+                            final now = DateTime.now().millisecondsSinceEpoch;
+                            final elapsed = _activeBatch!.status == 'running'
+                                ? _activeBatch!.accumulatedMs +
+                                    (now - _activeBatch!.startTs)
+                                : _activeBatch!.accumulatedMs;
                             await myFirebase.FirebaseService.instance
-                                  .stopFirebaseBatch(
-                                _activeBatch!.sessionId,
-                                _activeBatch!.accumulatedMs,
-                                _activeBatch!.wasteKg,
-                                _activeBatch!.plasticType,
-                                _activeBatch!.originalStartTs,
-                              );
+                                .stopFirebaseBatch(
+                              _activeBatch!.sessionId,
+                              elapsed,
+                              _activeBatch!.wasteKg,
+                              _activeBatch!.plasticType,
+                              _activeBatch!.originalStartTs,
+                            );
                           },
                         );
                       },
@@ -3957,8 +3974,10 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
 
         // --- RINGKASAN PENGOLAHAN (STATISTIK RIL) ---
         Builder(builder: (context) {
-          final totalWaste = _completedBatches.fold(0.0, (sum, b) => sum + b.wasteKg);
-          final totalFuel = _completedBatches.fold(0.0, (sum, b) => sum + (b.fuelLiters ?? 0.0));
+          final totalWaste =
+              _completedBatches.fold(0.0, (sum, b) => sum + b.wasteKg);
+          final totalFuel = _completedBatches.fold(
+              0.0, (sum, b) => sum + (b.fuelLiters ?? 0.0));
           final avgYield = totalWaste > 0 ? (totalFuel / totalWaste) : 0.0;
           final emissionsSaved = totalWaste * 2.9;
 
@@ -4850,11 +4869,15 @@ class _AdminLogActivityScreenState extends State<AdminLogActivityScreen> {
           const SizedBox(height: 12),
           const Divider(color: Colors.black12),
           const SizedBox(height: 12),
-          _buildDetailRow('Berat Sampah', '${(log['berat_kg'] as num?)?.toStringAsFixed(1) ?? '0'} kg'),
-          _buildDetailRow('Jenis Plastik', (log['jenis_plastik'] ?? '-').toString().toUpperCase()),
-          _buildDetailRow('Suhu Avg/Max', '${(log['suhu_avg'] as num?)?.toStringAsFixed(1) ?? '0'} / ${(log['suhu_max'] as num?)?.toStringAsFixed(1) ?? '0'} °C'),
+          _buildDetailRow('Berat Sampah',
+              '${(log['berat_kg'] as num?)?.toStringAsFixed(1) ?? '0'} kg'),
+          _buildDetailRow('Jenis Plastik',
+              (log['jenis_plastik'] ?? '-').toString().toUpperCase()),
+          _buildDetailRow('Suhu Avg/Max',
+              '${(log['suhu_avg'] as num?)?.toStringAsFixed(1) ?? '0'} / ${(log['suhu_max'] as num?)?.toStringAsFixed(1) ?? '0'} °C'),
           _buildDetailRow('Durasi Proses', log['durasi'] ?? '-'),
-          _buildDetailRow('Hasil BBM Cair', '${(log['bbm_liter'] as num?)?.toStringAsFixed(2) ?? '0.00'} Liter',
+          _buildDetailRow('Hasil BBM Cair',
+              '${(log['bbm_liter'] as num?)?.toStringAsFixed(2) ?? '0.00'} Liter',
               isHighlight: true),
         ],
       ),
