@@ -7,8 +7,10 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:pirotech/models/batch_model.dart';
+import 'package:pirotech/models/temperature_prediction.dart';
 import 'services/firebase_service.dart' as myFirebase;
 import 'services/notification_service.dart';
+import 'services/prediction_service.dart';
 import 'utils/pirolysis_calculator.dart';
 import 'dart:io';
 import 'package:csv/csv.dart';
@@ -2345,15 +2347,23 @@ class _LoginScreenState extends State<LoginScreen> {
         password: _passController.text.trim(), // Menggunakan _passController
       );
 
-      // KODE BARU: Simpan Log Login
-      await FirebaseDatabase.instance.ref().child('notifications').push().set({
-        'level': 'Info',
-        'message': 'User ${_emailController.text.trim()} baru saja login.',
-        'tipe': 'login',
-        'user_email': _emailController.text.trim(),
-        'timestamp': ServerValue.timestamp,
-        'is_read': false,
-      });
+      // KODE BARU: Simpan Log Login (non-fatal: kalau gagal, login tetap lanjut)
+      try {
+        await FirebaseDatabase.instance
+            .ref()
+            .child('notifications')
+            .push()
+            .set({
+          'level': 'Info',
+          'message': 'User ${_emailController.text.trim()} baru saja login.',
+          'tipe': 'login',
+          'user_email': _emailController.text.trim(),
+          'timestamp': ServerValue.timestamp,
+          'is_read': false,
+        });
+      } catch (e) {
+        debugPrint('Gagal menulis log login: $e');
+      }
 
       if (mounted) {
         setState(() {
@@ -2392,6 +2402,18 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(errorMessage), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Login gagal: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     }
@@ -4081,6 +4103,12 @@ class _AdminMonitoringScreenState extends State<AdminMonitoringScreen> {
   // --- VARIABEL HEARTBEAT (DETAK JANTUNG) ---
   Timer? _heartbeatTimer;
 
+  // --- PREDIKSI SUHU (ML via API web) ---
+  TemperaturePrediction? _prediction;
+  Timer? _predictionTimer;
+  String? _predictionSessionId;
+  bool _predictionError = false;
+
   @override
   void initState() {
     super.initState();
@@ -4093,6 +4121,7 @@ class _AdminMonitoringScreenState extends State<AdminMonitoringScreen> {
         setState(() {
           _activeBatch = batch;
         });
+        _handleBatchForPrediction(batch);
       }
     });
 
@@ -4155,6 +4184,7 @@ class _AdminMonitoringScreenState extends State<AdminMonitoringScreen> {
   @override
   void dispose() {
     _heartbeatTimer?.cancel();
+    _predictionTimer?.cancel();
     _batchSub?.cancel(); // Bersihkan listener batch
     _sensorSub?.cancel();
     _buzzerSub?.cancel();
@@ -4168,6 +4198,312 @@ class _AdminMonitoringScreenState extends State<AdminMonitoringScreen> {
 
       // Logika pemantauan bisa ditambahkan di sini jika perlu
     });
+  }
+
+  // --- PREDIKSI SUHU: polling 30 detik selama ada batch aktif ---
+  void _handleBatchForPrediction(Batch? batch) {
+    if (batch == null) {
+      _predictionTimer?.cancel();
+      _predictionTimer = null;
+      _predictionSessionId = null;
+      if (_prediction != null || _predictionError) {
+        setState(() {
+          _prediction = null;
+          _predictionError = false;
+        });
+      }
+      return;
+    }
+
+    final sid = batch.sessionId;
+    if (_predictionSessionId != sid) {
+      _predictionSessionId = sid;
+      _prediction = null;
+      _predictionError = false;
+      _predictionTimer?.cancel();
+      _fetchPrediction();
+      _predictionTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        _fetchPrediction();
+      });
+    }
+  }
+
+  Future<void> _fetchPrediction() async {
+    final batch = _activeBatch;
+    if (batch == null) return;
+    final startTs =
+        batch.originalStartTs > 0 ? batch.originalStartTs : batch.startTs;
+    if (startTs <= 0) return;
+
+    try {
+      final result = await PredictionService.fetchTemperaturePrediction(
+        startTs: startTs,
+        beratKg: batch.wasteKg,
+        jenisPlastik: batch.plasticType,
+        currentTempC: _currentTemp > 0 ? _currentTemp : null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _prediction = result;
+        _predictionError = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _predictionError = true;
+      });
+    }
+  }
+
+  Widget _buildPredictionCard() {
+    final pred = _prediction;
+    final hasActiveBatch = _activeBatch != null &&
+        (_activeBatch!.status == 'running' || _activeBatch!.status == 'paused');
+
+    Widget body;
+    if (!hasActiveBatch) {
+      body = const Text(
+        'Mulai sesi di menu Overview untuk melihat prediksi suhu.',
+        style: TextStyle(fontSize: 13, color: Colors.black54),
+      );
+    } else if (_predictionError && pred == null) {
+      body = const Text(
+        'Prediksi sementara tidak tersedia.',
+        style: TextStyle(fontSize: 13, color: Colors.black54),
+      );
+    } else if (pred == null) {
+      body = const Text(
+        'Memuat prediksi...',
+        style: TextStyle(fontSize: 13, color: Colors.black54),
+      );
+    } else if (pred.status == 'collecting') {
+      final progress = (pred.elapsedMinutes / 15).clamp(0.0, 1.0);
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Prediksi muncul dalam ${pred.minutesUntilReady ?? 0} menit lagi',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              color: Color(0xFF2E5930),
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 8,
+              backgroundColor: Colors.grey.shade200,
+              valueColor: const AlwaysStoppedAnimation<Color>(
+                Color(0xFF427D46),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${pred.elapsedMinutes} / 15 mnt',
+            style: const TextStyle(fontSize: 11, color: Colors.black54),
+          ),
+        ],
+      );
+    } else if (pred.status == 'ready') {
+      body = Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F7F1),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFD7E8D9)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.schedule, color: Color(0xFF427D46)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Menuju ${pred.targetTempC} °C',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF2E5930),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '${pred.remainingMinutes ?? 0}',
+                            style: const TextStyle(
+                              fontSize: 30,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF2E5930),
+                              height: 1.0,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              'menit lagi',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.black54,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F1E9),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '±${pred.toleranceMinutes ?? 0} mnt',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF2E5930),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (pred.projections.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: pred.projections.map((p) {
+                return Expanded(
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          '${p.inMinutes} menit lagi',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.black54,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${p.predictedTempC.toStringAsFixed(1)} °C',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF2E5930),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+        ],
+      );
+    } else if (pred.status == 'reached') {
+      body = Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE8F1E9),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFD7E8D9)),
+        ),
+        child: Column(
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.check_circle, color: Color(0xFF427D46)),
+                const SizedBox(width: 8),
+                Text(
+                  'Suhu ${pred.targetTempC} °C Tercapai',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF2E5930),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Tercapai pada menit ke-${pred.reachedAtMinute ?? 0}',
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ],
+        ),
+      );
+    } else {
+      body = const Text(
+        'Memuat prediksi...',
+        style: TextStyle(fontSize: 13, color: Colors.black54),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.auto_awesome, color: Color(0xFF427D46)),
+              SizedBox(width: 8),
+              Text(
+                'Prediksi Suhu',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF2E5930),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Estimasi suhu hingga 200 °C',
+            style: TextStyle(fontSize: 13, color: Colors.black54),
+          ),
+          const SizedBox(height: 16),
+          body,
+          const SizedBox(height: 12),
+          const Text(
+            'Estimasi berdasarkan pola pemanasan reaktor',
+            style: TextStyle(fontSize: 11, color: Colors.black45),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -4443,6 +4779,10 @@ class _AdminMonitoringScreenState extends State<AdminMonitoringScreen> {
             ],
           ),
         ),
+        const SizedBox(height: 24),
+
+        // --- 2b. KARTU PREDIKSI SUHU ---
+        _buildPredictionCard(),
         const SizedBox(height: 24),
 
         // --- 3. KARTU KONTROL BUZZER ---

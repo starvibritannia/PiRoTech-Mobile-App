@@ -12,11 +12,26 @@ PiRoTech adalah aplikasi mobile berbasis Flutter yang dirancang untuk monitoring
 - **Autentikasi Aman:** Sistem login yang terintegrasi dengan Firebase Authentication.
 - **Visualisasi Data:** Grafik interaktif untuk mempermudah pembacaan tren data.
 - **Notifikasi Lokal:** Pemberitahuan penting langsung ke perangkat pengguna.
+- **Prediksi Suhu (Machine Learning):** Kartu prediksi di layar Monitoring yang menampilkan estimasi sisa waktu menuju 150 °C, lalu otomatis lanjut ke 200 °C setelah 150 °C tercapai. Prediksi mulai muncul setelah sesi berjalan 15 menit dan diperbarui tiap 30 detik selama proses berjalan.
+- **Estimasi Hasil Pirolisis:** Perhitungan yield, densitas, residu, dan emisi karbon yang sinkron dengan web monitoring.
+- **Kontrol Proses:** Start, jeda, lanjut, dan stop pembakaran yang tersinkron dengan web monitoring.
+- **Log Activity & Export CSV:** Riwayat sesi pembakaran lengkap dengan detail hasil dan ekspor CSV.
+
+## Prediksi Suhu (ML)
+
+Fitur prediksi suhu memanggil endpoint API web monitoring PiRoTech:
+
+- `POST https://monitoring.pirotech.id/api/predict/t150`
+
+Aplikasi mengirim `startTs` (waktu mulai sesi), `berat_kg`, `jenis_plastik`, dan `current_temp_c` menggunakan Firebase ID Token. Respons berisi status `collecting`, `ready`, atau `reached` beserta estimasi sisa menit dan proyeksi suhu 5 dan 10 menit ke depan.
+
+Untuk pengujian lokal, ubah `baseUrl` di `lib/services/prediction_service.dart` ke `http://10.0.2.2:3000` (emulator Android) atau `http://<IP_LAPTOP>:3000` (perangkat fisik di Wi-Fi yang sama).
 
 ## Teknologi yang Digunakan
 
 - **Framework:** [Flutter](https://flutter.dev/)
 - **Backend/Database:** [Firebase](https://firebase.google.com/) (Auth, Realtime Database)
+- **HTTP Client:** [`http`](https://pub.dev/packages/http)
 - **State Management:** [-]
 - **Language:** Dart
 
