@@ -9,6 +9,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:pirotech/models/batch_model.dart';
 import 'services/firebase_service.dart' as myFirebase;
 import 'services/notification_service.dart';
+import 'utils/pirolysis_calculator.dart';
 import 'dart:io';
 import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
@@ -300,34 +301,45 @@ class _BerandaScreenState extends State<BerandaScreen> {
   // Data jenis plastik dan yield-nya (berdasarkan pirolysis-constants.ts)
   final List<Map<String, dynamic>> _plasticData = [
     {
+      'id': '1',
       'name': 'PET',
       'desc': 'Botol Minum',
-      'yield': 0.35,
+      'yield': 0.107,
       'img': 'assets/pet.webp',
     },
     {
+      'id': '2',
       'name': 'HDPE',
       'desc': 'Botol Susu',
-      'yield': 0.60,
+      'yield': 0.822,
       'img': 'assets/hdpe.webp',
     },
     {
+      'id': '4',
       'name': 'LDPE',
       'desc': 'Kantong',
-      'yield': 0.55,
+      'yield': 0.580,
       'img': 'assets/ldpe.webp',
     },
     {
+      'id': '5',
       'name': 'PP',
       'desc': 'Tutup Botol',
-      'yield': 0.55,
+      'yield': 0.618,
       'img': 'assets/pp.webp',
     },
-    {'name': 'PS', 'desc': 'Styrofoam', 'yield': 0.65, 'img': 'assets/ps.webp'},
     {
+      'id': '6',
+      'name': 'PS',
+      'desc': 'Styrofoam',
+      'yield': 0.500,
+      'img': 'assets/ps.webp',
+    },
+    {
+      'id': 'mix',
       'name': 'Mix',
       'desc': 'Campuran',
-      'yield': 0.45,
+      'yield': 0.4337,
       'img': 'assets/mix.webp',
     },
   ];
@@ -984,13 +996,14 @@ class _BerandaScreenState extends State<BerandaScreen> {
                     // Logika Perhitungan Matematika
                     Builder(
                       builder: (context) {
-                        double currentYield =
-                            _plasticData[_selectedIndex]['yield'];
-                        // Konversi: berat * persentase yield / densitas BBM (0.815)
-                        double estBbmLiters =
-                            (_beratSampah * currentYield) / 0.815;
-                        // Estimasi kasar residu padat (abu) sekitar 10% dari berat
-                        double estResidu = _beratSampah * 0.10;
+                        final estimate = calculatePyrolysisEstimate(
+                          _beratSampah,
+                          _plasticData[_selectedIndex]['id'] as String,
+                        );
+                        final currentYield =
+                            (estimate['yield_persen'] as double) / 100.0;
+                        final estBbmLiters = estimate['bbm_liter'] as double;
+                        final estResidu = estimate['residu_kg'] as double;
 
                         return Column(
                           children: [
@@ -1090,7 +1103,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
                                           ),
                                         ),
                                         Text(
-                                          '${(currentYield * 100).toInt()}%',
+                                          '${(currentYield * 100).toStringAsFixed(1)}%',
                                           style: const TextStyle(
                                             color: Color(0xFF2E5930),
                                             fontSize: 18,
@@ -1157,13 +1170,13 @@ class _BerandaScreenState extends State<BerandaScreen> {
             _buildKeunggulanCard(
               Icons.speed,
               'Efisiensi Tinggi',
-              'Yield rate hingga 60-70% untuk plastik PP, menghasilkan banyak BBM.',
+              'Yield rate bervariasi per jenis plastik, hingga 82.2% untuk HDPE.',
               Colors.orange,
             ),
             _buildKeunggulanCard(
               Icons.eco,
               'Ramah Lingkungan',
-              'Kurangi emisi CO2 hingga 2.9 kg per kg plastik dibanding pembakaran terbuka.',
+              'Kurangi emisi CO2 hingga 3.5 kg per kg plastik dibanding pembakaran terbuka.',
               Colors.teal,
             ),
             _buildKeunggulanCard(
@@ -3395,34 +3408,45 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
 
   final List<Map<String, dynamic>> _plasticData = [
     {
+      'id': '1',
       'name': 'PET',
       'desc': 'Botol Minum',
-      'yield': 0.35,
+      'yield': 0.107,
       'img': 'assets/pet.webp',
     },
     {
+      'id': '2',
       'name': 'HDPE',
       'desc': 'Botol Susu',
-      'yield': 0.60,
+      'yield': 0.822,
       'img': 'assets/hdpe.webp',
     },
     {
+      'id': '4',
       'name': 'LDPE',
       'desc': 'Kantong',
-      'yield': 0.55,
+      'yield': 0.580,
       'img': 'assets/ldpe.webp',
     },
     {
+      'id': '5',
       'name': 'PP',
       'desc': 'Tutup Botol',
-      'yield': 0.55,
+      'yield': 0.618,
       'img': 'assets/pp.webp',
     },
-    {'name': 'PS', 'desc': 'Styrofoam', 'yield': 0.65, 'img': 'assets/ps.webp'},
     {
+      'id': '6',
+      'name': 'PS',
+      'desc': 'Styrofoam',
+      'yield': 0.500,
+      'img': 'assets/ps.webp',
+    },
+    {
+      'id': 'mix',
       'name': 'Mix',
       'desc': 'Campuran',
-      'yield': 0.45,
+      'yield': 0.4337,
       'img': 'assets/mix.webp',
     },
   ];
@@ -3501,12 +3525,16 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     double totalFuel =
         _completedBatches.fold(0.0, (sum, b) => sum + (b.fuelLiters ?? 0.0));
     double avgYield = totalWaste > 0 ? (totalFuel / totalWaste) : 0.0;
-    final emissionsSaved = totalWaste * 2.9;
+    final emissionsSaved = totalWaste * kEmissionReductionFactor;
 
     // Variabel kalkulator lokal untuk input pengguna
-    double currentYield = _plasticData[_selectedIndex]['yield'];
-    double estBbmLiters = (_beratSampah * currentYield) / 0.815;
-    double estResidu = _beratSampah * 0.10;
+    final estimate = calculatePyrolysisEstimate(
+      _beratSampah,
+      _plasticData[_selectedIndex]['id'] as String,
+    );
+    final currentYield = (estimate['yield_persen'] as double) / 100.0;
+    final estBbmLiters = estimate['bbm_liter'] as double;
+    final estResidu = estimate['residu_kg'] as double;
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -3979,7 +4007,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
           final totalFuel = _completedBatches.fold(
               0.0, (sum, b) => sum + (b.fuelLiters ?? 0.0));
           final avgYield = totalWaste > 0 ? (totalFuel / totalWaste) : 0.0;
-          final emissionsSaved = totalWaste * 2.9;
+          final emissionsSaved = totalWaste * kEmissionReductionFactor;
 
           return GridView.count(
             crossAxisCount: 2,
@@ -4617,6 +4645,7 @@ class _AdminLogActivityScreenState extends State<AdminLogActivityScreen> {
         'Yield (%)',
         'Estimasi BBM (Liter)',
         'Residu Padat (kg)',
+        'Densitas BBM (kg/L)',
         'Suhu Rata-rata (°C)',
         'Durasi Proses',
       ]);
@@ -4635,7 +4664,8 @@ class _AdminLogActivityScreenState extends State<AdminLogActivityScreen> {
           log['yield_persen'] ?? 0,
           log['bbm_liter'] ?? 0,
           log['residu_kg'] ?? 0,
-          log['rata_rata_suhu'] ?? 0,
+          log['densitas_kg_l'] ?? 0,
+          log['suhu_avg'] ?? 0,
           log['durasi'] ?? '-',
         ]);
       }
@@ -4879,6 +4909,12 @@ class _AdminLogActivityScreenState extends State<AdminLogActivityScreen> {
           _buildDetailRow('Hasil BBM Cair',
               '${(log['bbm_liter'] as num?)?.toStringAsFixed(2) ?? '0.00'} Liter',
               isHighlight: true),
+          _buildDetailRow('Residu Padat',
+              '${(log['residu_kg'] as num?)?.toStringAsFixed(2) ?? '0.00'} kg'),
+          _buildDetailRow('Yield',
+              '${(log['yield_persen'] as num?)?.toStringAsFixed(1) ?? '0.0'} %'),
+          _buildDetailRow('Densitas BBM',
+              '${(log['densitas_kg_l'] as num?)?.toStringAsFixed(2) ?? '0.00'} kg/L'),
         ],
       ),
     );

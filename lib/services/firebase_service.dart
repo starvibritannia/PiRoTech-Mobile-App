@@ -5,40 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/models.dart';
 import '../models/batch_model.dart';
 import '../utils/session_id_generator.dart'; // Import generator
-
-// --- Pemetaan jenis plastik (samakan dengan web) ---
-// Web menyimpan jenis plastik sebagai kode, misal 1=PET, 2=HDPE, 4=LDPE,
-// 5=PP, 6=PS, mix=Campuran. Aplikasi menerima nama dari daftar lokal.
-String _plasticTypeCode(String value) {
-  const map = {
-    'PET': '1',
-    'HDPE': '2',
-    'LDPE': '4',
-    'PP': '5',
-    'PS': '6',
-    'MIX': 'mix',
-    '1': '1',
-    '2': '2',
-    '4': '4',
-    '5': '5',
-    '6': '6',
-    'mix': 'mix',
-  };
-  return map[value.trim().toUpperCase()] ?? 'mix';
-}
-
-String _plasticTypeName(String value) {
-  const map = {
-    '1': 'PET',
-    '2': 'HDPE',
-    '4': 'LDPE',
-    '5': 'PP',
-    '6': 'PS',
-  };
-  final key = value.trim();
-  if (map.containsKey(key)) return map[key]!;
-  return key.toUpperCase();
-}
+import '../utils/pirolysis_calculator.dart';
 
 class FirebaseService {
   // Singleton instance
@@ -98,7 +65,7 @@ class FirebaseService {
       'originalStartTs': now,
       'startedBy': username,
       'wasteKg': wasteKg,
-      'plasticType': _plasticTypeCode(plasticType),
+      'plasticType': plasticTypeCode(plasticType),
       'status': 'running',
       'accumulatedMs': 0,
     });
@@ -150,16 +117,24 @@ class FirebaseService {
 
     double avgTemp = count > 0 ? totalTemp / count : 0.0;
 
-    // 3. Estimasi BBM (Sesuai panduan)
-    // Yield rata-rata 0.5
-    double finalResultKg = (wasteKg * 0.5) / 0.815;
+    // 3. Estimasi BBM, residu, yield, dan densitas sesuai jenis plastik
+    final estimate = calculatePyrolysisEstimate(wasteKg, plasticType);
+    final fuelLiters = estimate['bbm_liter'] as double;
+    final residueKg = estimate['residu_kg'] as double;
+    final yieldPercent = estimate['yield_persen'] as double;
+    final densityKgPerL = estimate['densitas_kg_l'] as double;
+    final jenisPlastik = estimate['jenis_plastik'] as String;
+    final calcSource = estimate['calc_source'] as String;
+    final endTs = DateTime.now().millisecondsSinceEpoch;
 
     // 4. Update status batch
     await _db.ref('batches/$batchId').update({
       'status': 'completed',
-      'endTs': DateTime.now().millisecondsSinceEpoch,
+      'endTs': endTs,
       'accumulatedMs': accumulatedMs,
-      'fuelLiters': finalResultKg,
+      'fuelLiters': fuelLiters,
+      'residueKg': residueKg,
+      'yieldRate': yieldPercent,
       'averageTempC': double.parse(avgTemp.toStringAsFixed(1)),
     });
 
@@ -171,10 +146,14 @@ class FirebaseService {
     await _db.ref('log_activity/$batchId').set({
       'tanggal': DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
       'startTs': startTs,
-      'endTs': DateTime.now().millisecondsSinceEpoch,
+      'endTs': endTs,
       'berat_kg': wasteKg,
-      'jenis_plastik': _plasticTypeName(plasticType),
-      'bbm_liter': double.parse(finalResultKg.toStringAsFixed(2)),
+      'jenis_plastik': jenisPlastik,
+      'bbm_liter': fuelLiters,
+      'residu_kg': residueKg,
+      'yield_persen': yieldPercent,
+      'densitas_kg_l': densityKgPerL,
+      'calc_source': calcSource,
       'durasi': formattedDuration,
       'suhu_avg': double.parse(avgTemp.toStringAsFixed(1)),
       'suhu_max': double.parse(maxTemp.toStringAsFixed(1)),
